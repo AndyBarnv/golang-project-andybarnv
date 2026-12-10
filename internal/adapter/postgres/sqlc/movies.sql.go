@@ -32,15 +32,15 @@ func (q *Queries) AddMovie(ctx context.Context, arg AddMovieParams) error {
 	return err
 }
 
-const lastMovie = `-- name: LastMovie :one
+const getLastMovie = `-- name: GetLastMovie :one
 SELECT id, title, year, director 
 FROM movies 
 ORDER BY id DESC
 LIMIT 1
 `
 
-func (q *Queries) LastMovie(ctx context.Context) (Movie, error) {
-	row := q.db.QueryRow(ctx, lastMovie)
+func (q *Queries) GetLastMovie(ctx context.Context) (Movie, error) {
+	row := q.db.QueryRow(ctx, getLastMovie)
 	var i Movie
 	err := row.Scan(
 		&i.ID,
@@ -51,8 +51,72 @@ func (q *Queries) LastMovie(ctx context.Context) (Movie, error) {
 	return i, err
 }
 
+const getMoviesByID = `-- name: GetMoviesByID :many
+SELECT id, title, year, director
+FROM movies
+WHERE id = ANY($1::bigint[])
+ORDER BY id
+`
+
+func (q *Queries) GetMoviesByID(ctx context.Context, ids []int64) ([]Movie, error) {
+	rows, err := q.db.Query(ctx, getMoviesByID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Movie
+	for rows.Next() {
+		var i Movie
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Year,
+			&i.Director,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAllMovies = `-- name: ListAllMovies :many
+SELECT id, title, year, director
+FROM movies
+ORDER BY id
+`
+
+func (q *Queries) ListAllMovies(ctx context.Context) ([]Movie, error) {
+	rows, err := q.db.Query(ctx, listAllMovies)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Movie
+	for rows.Next() {
+		var i Movie
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.Year,
+			&i.Director,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMovieIDs = `-- name: ListMovieIDs :many
 SELECT id FROM movies
+ORDER BY id
 `
 
 func (q *Queries) ListMovieIDs(ctx context.Context) ([]int64, error) {
