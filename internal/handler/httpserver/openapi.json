@@ -2,8 +2,8 @@
     "openapi": "3.0.3",
     "info": {
         "title": "Movie Service",
-        "version": "1.0.0",
-        "description": "HTTP API над PostgreSQL. При старте сервис синхронизирует фильмы с внешним стендом, а пользовательские запросы читают данные из базы."
+        "version": "1.1.0",
+        "description": "HTTP API над PostgreSQL с поиском через обратный индекс Redis и кэшем поисковых ответов. При старте сервис синхронизирует фильмы с внешним стендом, а пользовательские запросы читают данные из базы."
     },
     "servers": [
         {
@@ -13,7 +13,7 @@
     "tags": [
         {
             "name": "movies",
-            "description": "Чтение фильмов из PostgreSQL"
+            "description": "Чтение фильмов из PostgreSQL и поиск через Redis"
         }
     ],
     "paths": {
@@ -177,6 +177,84 @@
                                     "error": {
                                         "code": "database_timeout",
                                         "message": "database request timed out"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/search": {
+            "get": {
+                "summary": "Найти фильмы по словам из названия и режиссёра",
+                "description": "Поиск регистронезависимый, по целым словам. Несколько слов объединяются по AND. Сначала id ищутся в обратном индексе Redis, затем фильмы читаются из PostgreSQL.",
+                "operationId": "searchMovies",
+                "tags": [
+                    "movies"
+                ],
+                "parameters": [
+                    {
+                        "name": "q",
+                        "in": "query",
+                        "required": true,
+                        "description": "Поисковый запрос. Пробелы по краям удаляются. Пустое значение или значение только из пробелов возвращает 400.",
+                        "schema": {
+                            "type": "string",
+                            "minLength": 1,
+                            "example": "Solaris"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Массив найденных фильмов из PostgreSQL. Если совпадений нет, возвращается пустой массив.",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "array",
+                                    "items": {
+                                        "$ref": "#/components/schemas/Movie"
+                                    }
+                                },
+                                "example": [
+                                    {
+                                        "id": 1,
+                                        "title": "Solaris",
+                                        "year": 1972,
+                                        "director": "Andrei Tarkovsky"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "400": {
+                        "description": "Параметр q отсутствует, пуст или состоит только из пробелов",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/APIError"
+                                },
+                                "example": {
+                                    "error": {
+                                        "code": "bad_query",
+                                        "message": "query must not be empty"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "Ошибка Redis или PostgreSQL при поиске",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/APIError"
+                                },
+                                "example": {
+                                    "error": {
+                                        "code": "database_unavailable",
+                                        "message": "failed to search movies from database"
                                     }
                                 }
                             }
