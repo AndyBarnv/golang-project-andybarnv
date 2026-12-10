@@ -52,17 +52,21 @@ func (r *Repository) RebuildIndex(ctx context.Context, movies []domain.Movie) er
 		return nil
 	}
 
-	index := make(map[string][]int64)
+	index := make(map[string][]int)
 	for _, m := range movies {
 		words := tokenize(m.Title + " " + m.Director)
 		for _, w := range words {
-			index[w] = append(index[w], int64(m.ID))
+			index[w] = append(index[w], m.ID)
 		}
 	}
 
 	pipe := r.redisClient.Pipeline()
 	for word, ids := range index {
-		pipe.SAdd(ctx, indexPrefix+word, ids)
+		members := make([]any, len(ids))
+		for i, id := range ids {
+			members[i] = strconv.Itoa(id)
+		}
+		pipe.SAdd(ctx, indexPrefix+word, members...)
 	}
 
 	if _, err := pipe.Exec(ctx); err != nil {
