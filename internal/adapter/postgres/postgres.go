@@ -43,8 +43,8 @@ func (r *Repository) ListMovies(ctx context.Context, from, to int) ([]domain.Mov
 	return toDomainMovies(movies), nil
 }
 
-func (r *Repository) LastMovie(ctx context.Context) (domain.Movie, error) {
-	movie, err := r.queries.LastMovie(ctx)
+func (r *Repository) GetLastMovie(ctx context.Context) (domain.Movie, error) {
+	movie, err := r.queries.GetLastMovie(ctx)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.Movie{}, domain.ErrNotFound
@@ -54,7 +54,7 @@ func (r *Repository) LastMovie(ctx context.Context) (domain.Movie, error) {
 	return toDomainMovie(movie), nil
 }
 
-func (r *Repository) ExistingIDs(ctx context.Context) ([]int, error) {
+func (r *Repository) ListExistingIDs(ctx context.Context) ([]int, error) {
 	ids, err := r.queries.ListMovieIDs(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list movie ids: %w", err)
@@ -64,6 +64,28 @@ func (r *Repository) ExistingIDs(ctx context.Context) ([]int, error) {
 		res[i] = int(id)
 	}
 	return res, nil
+}
+
+func (r *Repository) ListAllMovies(ctx context.Context) ([]domain.Movie, error) {
+	movies, err := r.queries.ListAllMovies(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list all movies: %w", err)
+	}
+
+	return toDomainMovies(movies), nil
+}
+
+func (r *Repository) GetMoviesByIDs(ctx context.Context, ids []int) ([]domain.Movie, error) {
+	dbIDs := make([]int64, len(ids))
+	for i, id := range ids {
+		dbIDs[i] = int64(id)
+	}
+	movies, err := r.queries.GetMoviesByID(ctx, dbIDs)
+	if err != nil {
+		return nil, fmt.Errorf("get movies by ids: %w", err)
+	}
+
+	return toDomainMovies(movies), nil
 }
 
 func toDomainMovies(movies []db.Movie) []domain.Movie {

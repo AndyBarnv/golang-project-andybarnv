@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/domain"
 	"golang.org/x/sync/errgroup"
@@ -18,24 +19,35 @@ type Fetcher interface {
 type Repository interface {
 	SaveMovie(ctx context.Context, movie domain.Movie) error
 	ListMovies(ctx context.Context, from, to int) ([]domain.Movie, error)
-	LastMovie(ctx context.Context) (domain.Movie, error)
-	ExistingIDs(ctx context.Context) ([]int, error)
+	GetLastMovie(ctx context.Context) (domain.Movie, error)
+	ListExistingIDs(ctx context.Context) ([]int, error)
+	ListAllMovies(ctx context.Context) ([]domain.Movie, error)
+	GetMoviesByIDs(ctx context.Context, ids []int) ([]domain.Movie, error)
+}
+
+type SearchStore interface {
+	RebuildIndex(ctx context.Context, movies []domain.Movie) error
+	SearchIDs(ctx context.Context, query string) ([]int, error)
+	GetCachedQuery(ctx context.Context, query string) ([]domain.Movie, bool, error)
+	SetCachedQuery(ctx context.Context, query string, movies []domain.Movie) error
 }
 
 type Service struct {
-	fetcher    Fetcher
-	repository Repository
-	workersNum int
+	fetcher     Fetcher
+	repository  Repository
+	searchStore SearchStore
+	workersNum  int
 }
 
-func NewService(fetcher Fetcher, repository Repository, workersNum int) (*Service, error) {
+func NewService(fetcher Fetcher, repository Repository, searchStore SearchStore, workersNum int) (*Service, error) {
 	if workersNum <= 0 || workersNum > 100 {
 		return nil, fmt.Errorf("workersNum must be positive integer at most 100: %d", workersNum)
 	}
 	return &Service{
-		fetcher:    fetcher,
-		repository: repository,
-		workersNum: workersNum,
+		fetcher:     fetcher,
+		repository:  repository,
+		searchStore: searchStore,
+		workersNum:  workersNum,
 	}, nil
 }
 
@@ -76,7 +88,7 @@ func (s *Service) LoadMovies(ctx context.Context, from, to int) ([]domain.MovieI
 }
 
 func (s *Service) LastMovie(ctx context.Context) (domain.Movie, error) {
-	movie, err := s.repository.LastMovie(ctx)
+	movie, err := s.repository.GetLastMovie(ctx)
 	if err != nil {
 		return domain.Movie{}, fmt.Errorf("get last movie: %w", err)
 	}
@@ -91,7 +103,7 @@ func (s *Service) SyncDatabase(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("get last movie to sync: %w", err)
 	}
-	ids, err := s.repository.ExistingIDs(ctx)
+	ids, err := s.repository.ListExistingIDs(ctx)
 	if err != nil {
 		return fmt.Errorf("get existing movie ids: %w", err)
 	}
@@ -167,4 +179,48 @@ func (s *Service) StandLastMovie(ctx context.Context) (domain.Movie, error) {
 	}
 
 	return s.fetcher.GetMovie(ctx, low)
+}
+
+func (s *Service) BuildIndex(ctx context.Context) error {
+	movies, err := s.repository.ListAllMovies(ctx)
+	if err != nil {
+		return fmt.Errorf("build search index: %w", err)
+	}
+
+	if err := s.searchStore.RebuildIndex(ctx, movies); err != nil {
+		return fmt.Errorf("build search index: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Service) SearchMovies(ctx context.Context, query string) ([]domain.Movie, error) {
+	movies, exists, err := s.searchStore.GetCachedQuery(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("search cached query: %w", err)
+	}
+	if exists {
+		return movies, nil
+	}
+
+	ids, err := s.searchStore.SearchIDs(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("search ids: %w", err)
+	}
+
+	movies = make([]domain.Movie, 0)
+	if len(ids) > 0 {
+		movies, err = s.repository.GetMoviesByIDs(ctx, ids)
+		if err != nil {
+			return nil, fmt.Errorf("fetch movies: %w", err)
+		}
+		if movies == nil {
+			movies = make([]domain.Movie, 0)
+		}
+	}
+
+	if err := s.searchStore.SetCachedQuery(ctx, query, movies); err != nil {
+		slog.Warn("failed to cache search query", "query", query, "error", err)
+	}
+	return movies, nil
 }

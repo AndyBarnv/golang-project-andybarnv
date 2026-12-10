@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/domain"
@@ -15,6 +16,7 @@ import (
 type Service interface {
 	LoadMovies(ctx context.Context, from, to int) ([]domain.MovieItem, error)
 	LastMovie(ctx context.Context) (domain.Movie, error)
+	SearchMovies(ctx context.Context, query string) ([]domain.Movie, error)
 }
 
 type APIError struct {
@@ -49,6 +51,7 @@ func NewHandler(svc Service) http.Handler {
 
 	mux.HandleFunc("GET /load-movies", api.loadMovies)
 	mux.HandleFunc("GET /last-movie", api.lastMovie)
+	mux.HandleFunc("GET /search", api.searchMovies)
 	mux.HandleFunc("GET /openapi.json", serveSpec)
 	mux.HandleFunc("GET /swagger/index.html", serveDocs)
 	mux.HandleFunc("GET /swagger/{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +126,35 @@ func (api *movieAPI) lastMovie(w http.ResponseWriter, r *http.Request) {
 		Title:    movie.Title,
 		Year:     movie.Year,
 		Director: movie.Director,
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (api *movieAPI) searchMovies(w http.ResponseWriter, r *http.Request) {
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if query == "" {
+		writeError(w, http.StatusBadRequest, "bad_query", "query must not be empty")
+		return
+	}
+
+	movies, err := api.svc.SearchMovies(r.Context(), query)
+	if err != nil {
+		if r.Context().Err() != nil {
+			log.Printf("search: request aborted: %v", err)
+			return
+		}
+		writeError(w, http.StatusServiceUnavailable, "database_unavailable", err.Error())
+		return
+	}
+
+	out := make([]movieResponse, len(movies))
+	for i, m := range movies {
+		out[i] = movieResponse{
+			ID:       m.ID,
+			Title:    m.Title,
+			Year:     m.Year,
+			Director: m.Director,
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

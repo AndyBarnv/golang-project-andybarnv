@@ -16,6 +16,7 @@ import (
 	pb "github.com/AndyBarnv/golang-project-andybarnv/gen/moviesv1"
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/adapter/httpstand"
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/adapter/postgres"
+	"github.com/AndyBarnv/golang-project-andybarnv/internal/adapter/redis"
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/config"
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/handler/grpcserver"
 	"github.com/AndyBarnv/golang-project-andybarnv/internal/handler/httpserver"
@@ -65,7 +66,18 @@ func run() error {
 
 	movieClient := httpstand.NewClient(cfg.MovieBaseURL, config.ClientTimeout)
 	movieRepository := postgres.NewRepository(pool)
-	svc, err := usecase.NewService(movieClient, movieRepository, config.WorkersNum)
+
+	redisCtx, cancelRedis := context.WithTimeout(ctxSig, config.ConnectTimeout)
+	rdb, err := redis.NewClient(redisCtx, cfg.RedisAddr)
+	cancelRedis()
+	if err != nil {
+		return fmt.Errorf("connect to redis: %w", err)
+	}
+	defer rdb.Close()
+
+	redisRepository := redis.NewRepository(rdb)
+
+	svc, err := usecase.NewService(movieClient, movieRepository, redisRepository, config.WorkersNum)
 	if err != nil {
 		return err
 	}
@@ -75,6 +87,13 @@ func run() error {
 	cancelSync()
 	if err != nil {
 		return fmt.Errorf("sync database: %w", err)
+	}
+
+	indexCtx, cancelIndex := context.WithTimeout(ctxSig, config.BuildIndexTimeout)
+	err = svc.BuildIndex(indexCtx)
+	cancelIndex()
+	if err != nil {
+		return err
 	}
 
 	mux := httpserver.NewHandler(svc)
