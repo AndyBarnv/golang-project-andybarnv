@@ -1,6 +1,6 @@
-# Movie Service
+# Movie Catalogue Service
 
-Сервис на Go для работы с каталогом фильмов: PostgreSQL как основное хранилище, обратный индекс и кэш поисковых ответов в Redis, HTTP и gRPC API.
+Сервис на Go для работы с каталогом фильмов: PostgreSQL как основное хранилище, обратный индекс и кэш поисковых ответов в Redis, HTTP и gRPC API. Проект запускается через Docker Compose и локальный Kubernetes.
 
 [![Go](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![CI](https://github.com/AndyBarnv/golang-project-andybarnv/actions/workflows/course.yml/badge.svg)](https://github.com/AndyBarnv/golang-project-andybarnv/actions/workflows/course.yml)
@@ -11,15 +11,18 @@
 - [О сервисе](#о-сервисе)
 - [Возможности](#возможности)
 - [Требования](#требования)
-- [Быстрый старт](#быстрый-старт)
+- [Архитектура](#архитектура)
+- [Быстрый старт: Docker Compose](#быстрый-старт-docker-compose)
 - [Конфигурация](#конфигурация)
 - [HTTP API](#http-api)
 - [Поиск и Redis](#поиск-и-redis)
 - [PostgreSQL и миграции](#postgresql-и-миграции)
 - [gRPC API](#grpc-api)
+- [Kubernetes](#kubernetes)
+- [Скриншоты](#скриншоты)
 - [Обработка ошибок](#обработка-ошибок)
-- [Архитектура](#архитектура)
 - [Разработка](#разработка)
+- [Лицензия](#лицензия)
 
 ## О сервисе
 
@@ -42,160 +45,167 @@ PostgreSQL остаётся единственным источником дан
 - Обратный индекс Redis по словам из `title` и `director`.
 - Кэширование успешных ответов `/search` на 3600 секунд.
 - Восстановление индекса из PostgreSQL после перезапуска с пустым Redis.
+- Multi-stage `Dockerfile` и запуск всего стека через `docker compose up --build`.
+- Kubernetes-манифесты: `Deployment`, `Service`, `ConfigMap`, `Secret`, probes и resource requests/limits.
+- Две реплики `catalog-service` в Kubernetes.
 - Swagger UI и OpenAPI-спецификация.
 - Graceful shutdown по `SIGINT`/`SIGTERM`.
 
 ## Требования
 
-- Go 1.26 или новее.
-- PostgreSQL 16+.
-- Redis 7+.
-- Docker — опционально.
+- Go 1.26 или новее — для локальной сборки.
+- Docker 24+ и Docker Compose v2.
+- `kubectl` и `kind` — для локального Kubernetes.
+- PostgreSQL 16+ и Redis 7+ — в Compose и Kubernetes запускаются готовыми образами.
 - `protoc`, `protoc-gen-go` и `protoc-gen-go-grpc` — только для перегенерации protobuf-кода.
 
-## Быстрый старт
-
-### Вариант 1. Docker
-
-Запустите PostgreSQL и Redis:
-
-```bash
-docker run -d --name movie-postgres \
-  -e POSTGRES_DB=movies \
-  -e POSTGRES_USER=course \
-  -e POSTGRES_PASSWORD=course \
-  -p 5432:5432 \
-  postgres:16-alpine
-
-docker run -d --name movie-redis \
-  -p 6379:6379 \
-  redis:7-alpine
-```
-
-Проверьте, что контейнеры запущены:
-
-```bash
-docker ps
-```
-
-Если контейнеры уже создавались ранее, используйте:
-
-```bash
-docker start movie-postgres movie-redis
-```
-
-Для локального запуска без TLS используйте DSN:
+## Архитектура
 
 ```text
-postgres://course:course@127.0.0.1:5432/movies?sslmode=disable
+cmd/main.go                       — точка входа, запуск и graceful shutdown
+internal/domain/                  — доменные модели и ошибки
+internal/usecase/                 — синхронизация, поиск, работа с индексом и кэшем
+internal/config/                  — чтение и валидация окружения
+internal/adapter/httpstand/       — клиент внешнего стенда
+internal/adapter/postgres/        — PostgreSQL-репозиторий, миграции, sqlc
+internal/adapter/redis/           — индекс и кэш ответов
+internal/handler/httpserver/      — HTTP API, Swagger и OpenAPI
+internal/handler/grpcserver/      — gRPC API
+migrations/                       — goose-миграции
+proto/                            — protobuf-контракт
+sql/                              — SQL-запросы для sqlc
+
+Dockerfile                        — multi-stage сборка приложения
+compose.yaml                      — PostgreSQL, Redis и catalog-service
+k8s/catalog.yaml                  — ConfigMap, Secret, Deployment и Service приложения
+k8s/postgres.yaml                 — PostgreSQL для локального кластера
+k8s/redis.yaml                    — Redis для локального кластера
+docs/screenshots/                 — скриншоты проверки Compose и Kubernetes
 ```
 
-### Вариант 2. WSL2 без Docker
+Сервисы:
 
-В Windows можно запустить PostgreSQL и Redis внутри WSL:
+| Сервис | Назначение | Порт |
+|---|---|---:|
+| `catalog-service` | HTTP/gRPC API, синхронизация, поиск | `8080`, `50051` |
+| `postgres` | основное хранилище фильмов | `5432` |
+| `redis` | обратный индекс и кэш поисковых ответов | `6379` |
+
+## Быстрый старт: Docker Compose
+
+Из корня проекта:
+
+```bash
+docker compose up -d --build
+```
+
+Проверить состояние контейнеров:
+
+```bash
+docker compose ps
+docker compose logs --tail=40 catalog-service
+```
+
+Все три сервиса должны быть в состоянии `Up (healthy)`:
+
+```text
+catalog-service   Up (healthy)   0.0.0.0:8080->8080/tcp
+postgres          Up (healthy)   5432/tcp
+redis             Up (healthy)   6379/tcp
+```
+
+После старта HTTP API доступен по адресу:
+
+```text
+http://localhost:8080
+```
+
+Проверить API:
+
+```bash
+curl -s "http://localhost:8080/load-movies?from=1&to=3" | python3 -m json.tool
+curl -s "http://localhost:8080/last-movie" | python3 -m json.tool
+curl -s "http://localhost:8080/search?q=Tarkovsky" | python3 -m json.tool
+```
+
+Открыть Swagger UI:
+
+```text
+http://localhost:8080/swagger/index.html
+```
+
+Остановить стек:
+
+```bash
+docker compose down
+```
+
+Остановить стек и удалить данные PostgreSQL:
+
+```bash
+docker compose down -v
+```
+
+### Переопределение `MOVIE_BASE_URL`
+
+В `compose.yaml` значение по умолчанию:
+
+```yaml
+MOVIE_BASE_URL: "${MOVIE_BASE_URL:-https://homeworksite.site}"
+```
+
+Его можно переопределить через окружение. В PowerShell:
 
 ```powershell
-wsl -d Ubuntu
-```
-
-Внутри WSL:
-
-```bash
-sudo apt update
-sudo apt install -y postgresql redis-server
-sudo service postgresql start
-sudo service redis-server start
-```
-
-Если роль и база ещё не созданы:
-
-```bash
-sudo -u postgres psql -c "CREATE ROLE course LOGIN PASSWORD 'course';"
-sudo -u postgres createdb -O course movies
-```
-
-Проверка Redis:
-
-```bash
-redis-cli ping
-```
-
-Ожидаемый ответ — `PONG`.
-
-Проверка PostgreSQL:
-
-```bash
-psql "postgres://course:course@127.0.0.1:5432/movies?sslmode=disable" -c "SELECT 1;"
-```
-
-Если приложение на Windows не видит сервисы WSL по `127.0.0.1`, узнайте IP WSL:
-
-```powershell
-wsl hostname -I
-```
-
-и используйте этот IP в `DATABASE_URL` и `REDIS_ADDR`. Обычно WSL2 пробрасывает `localhost` автоматически.
-
-### Переменные окружения
-
-`DATABASE_URL` и `REDIS_ADDR` обязательны. Остальные переменные имеют значения по умолчанию.
-
-Пример для PowerShell:
-
-```powershell
-$env:DATABASE_URL = "postgres://course:course@127.0.0.1:5432/movies?sslmode=disable"
-$env:REDIS_ADDR = "127.0.0.1:6379"
 $env:MOVIE_BASE_URL = "https://homeworksite.site"
-$env:HTTP_ADDR = ":8080"
-$env:GRPC_ADDR = ":50051"
+docker compose up -d --build
 ```
 
-Пример для Bash:
+В Bash:
 
 ```bash
-export DATABASE_URL="postgres://course:course@127.0.0.1:5432/movies?sslmode=disable"
-export REDIS_ADDR="127.0.0.1:6379"
 export MOVIE_BASE_URL="https://homeworksite.site"
-export HTTP_ADDR=":8080"
-export GRPC_ADDR=":50051"
+docker compose up -d --build
 ```
 
-### Запуск приложения
+Если стенд доступен по внешнему адресу, просто укажите его обычный URL, например `https://homeworksite.site`. `localhost` внутри контейнера указывает на сам контейнер, а не на хост; `host.docker.internal` нужен только для стенда, запущенного на той же машине, где работает Docker.
 
-Из корня Go-модуля:
+### Что поднимает Compose
 
-```bash
-go run ./cmd
-```
-
-Миграции применяются автоматически при старте. Отдельная команда `goose up` не требуется.
-
-После запуска доступны:
-
-- HTTP API — <http://localhost:8080>
-- Swagger UI — <http://localhost:8080/swagger/index.html>
-- OpenAPI JSON — <http://localhost:8080/openapi.json>
-- gRPC — `localhost:50051`
+- `catalog-service` собирается из локального `Dockerfile`;
+- PostgreSQL и Redis используют официальные образы `postgres:16-alpine` и `redis:7-alpine`;
+- приложение ждёт healthcheck PostgreSQL и Redis;
+- миграции применяются автоматически при старте приложения;
+- HTTP-порт `8080` опубликован на хост;
+- данные PostgreSQL хранятся в volume `pgdata`.
 
 ## Конфигурация
 
 | Переменная | Обязательна | По умолчанию | Назначение |
 |---|---:|---|---|
-| `DATABASE_URL` | да | — | PostgreSQL DSN, например `postgres://course:course@127.0.0.1:5432/movies?sslmode=disable` |
-| `REDIS_ADDR` | да | — | Адрес Redis в формате `host:port`, например `127.0.0.1:6379` |
+| `DATABASE_URL` | да | — | PostgreSQL DSN. В Compose: `postgres://course:course@postgres:5432/movies?sslmode=disable` |
+| `REDIS_ADDR` | да | — | Адрес Redis `host:port`. В Compose: `redis:6379` |
 | `MOVIE_BASE_URL` | нет | `https://homeworksite.site` | Базовый URL внешнего стенда |
 | `HTTP_ADDR` | нет | `:8080` | Адрес HTTP-сервера |
 | `GRPC_ADDR` | нет | `:50051` | Адрес gRPC-сервера |
 
-Внутренние таймауты:
+В Compose `DATABASE_URL` и `REDIS_ADDR` используют имена сервисов Compose, а не `localhost`.
 
-- подключение к PostgreSQL — 5 секунд;
-- подключение к Redis — 5 секунд;
-- синхронизация со стендом — до 20 минут;
-- построение индекса из PostgreSQL в Redis — до 1 минуты;
-- graceful shutdown — 10 секунд.
+В Kubernetes:
 
-Если синхронизация или построение индекса завершились ошибкой, сервис не начинает обслуживать запросы.
+- `catalog-config` (ConfigMap): `HTTP_ADDR`, `GRPC_ADDR`, `REDIS_ADDR`, `MOVIE_BASE_URL`;
+- `catalog-secret` (Secret): `DATABASE_URL`, `POSTGRES_PASSWORD`;
+- `postgres-config` (ConfigMap): `POSTGRES_DB`, `POSTGRES_USER`.
+
+Пример Kubernetes Secret:
+
+```yaml
+stringData:
+  DATABASE_URL: "postgres://course:course@postgres:5432/movies?sslmode=disable"
+  POSTGRES_PASSWORD: "course"
+```
+
+Это учебные значения. Не используйте их в production и не коммитьте реальные секреты.
 
 ## HTTP API
 
@@ -233,6 +243,11 @@ curl "http://localhost:8080/search?q=Solaris%20Tarkovsky"
 
 Пустой `q`, отсутствующий `q` или строка только из пробелов возвращают HTTP `400`.
 
+### Служебные endpoints
+
+- Swagger UI: `http://localhost:8080/swagger/index.html`
+- OpenAPI JSON: `http://localhost:8080/openapi.json`
+
 ## Поиск и Redis
 
 ### Структура индекса
@@ -263,18 +278,27 @@ curl "http://localhost:8080/search?q=Solaris%20Tarkovsky"
 - Ошибки `400` и `500`/`503` не кэшируются.
 - При перестроении индекса старый кэш очищается.
 
-Проверить ключи в Redis:
+Проверить индекс и кэш:
 
 ```bash
-redis-cli --scan
-redis-cli TTL "idx:solaris"
-redis-cli TTL "cache:search:solaris"
+# все ключи индекса и кэша
+docker compose exec redis redis-cli --scan
+
+# слово должно встречаться в title или director
+docker compose exec redis redis-cli TTL "idx:tarkovsky"
+
+# сначала выполните поиск, чтобы появился ключ кэша
+curl -s "http://localhost:8080/search?q=Tarkovsky" > /dev/null
+docker compose exec redis redis-cli TTL "cache:search:tarkovsky"
 ```
 
-Ожидаемо:
+`TTL` возвращает:
 
-- `idx:*` — TTL `-1`;
-- `cache:search:*` — TTL около `3600`.
+- `-2` — ключа нет;
+- `-1` — ключ есть, TTL не задан (так хранится индекс);
+- положительное число — ключ есть, TTL в секундах (так хранится кэш, около `3600`).
+
+Если `TTL` вернул `-2`, ключ ещё не создан: слова нет в каталоге, поиск не выполнялся или индекс не успел построиться. Проверьте вывод `--scan` и логи `catalog-service`.
 
 ## PostgreSQL и миграции
 
@@ -300,6 +324,8 @@ CREATE TABLE movies (
 
 Повторный запуск не создаёт дубликаты.
 
+В Compose данные PostgreSQL сохраняются в volume `pgdata`. В Kubernetes используется `emptyDir`: после перезапуска Pod'а база пустая, но приложение при следующем старте снова синхронизирует каталог.
+
 ## gRPC API
 
 Сервис `movies.v1.MovieService`:
@@ -309,11 +335,241 @@ rpc LoadMovies(LoadMoviesRequest) returns (LoadMoviesResponse);
 rpc GetLastMovie(GetLastMovieRequest) returns (Movie);
 ```
 
-Пример с `grpcurl`:
+При локальном запуске через `go run ./cmd` gRPC доступен на `localhost:50051`:
 
 ```bash
 grpcurl -plaintext localhost:50051 movies.v1.MovieService/GetLastMovie
 ```
+
+В Compose и Kubernetes по умолчанию публикуется только HTTP-порт `8080`. gRPC-порт `50051` используется внутри контейнера/кластера; при необходимости его можно опубликовать отдельно.
+
+## Kubernetes
+
+Для локальной проверки используется `kind`. Все манифесты лежат в `k8s/`.
+
+### Создание кластера
+
+Если кластера ещё нет:
+
+```bash
+kind create cluster --name movie
+kubectl config use-context kind-movie
+kubectl get nodes
+```
+
+Если кластер уже создан, просто проверьте контекст:
+
+```bash
+kubectl config current-context
+kubectl get nodes
+```
+
+### Сборка и загрузка образа
+
+Kubernetes не собирает образ сам. Сначала соберите его, затем загрузите в kind:
+
+```bash
+docker build -t catalog-service:1.0 .
+kind load docker-image catalog-service:1.0 --name movie
+```
+
+Для кластера с именем по умолчанию:
+
+```bash
+kind load docker-image catalog-service:1.0
+```
+
+### Применение манифестов
+
+```bash
+kubectl apply -f k8s/
+kubectl wait --for=condition=ready pod -l app=postgres --timeout=120s
+kubectl wait --for=condition=ready pod -l app=redis --timeout=120s
+kubectl rollout status deployment/catalog-service --timeout=120s
+```
+
+Проверить Pod'ы и Service:
+
+```bash
+kubectl get pods -o wide
+kubectl get pods -l app=catalog-service
+kubectl get svc
+kubectl get endpoints catalog-service
+```
+
+В кластере должны работать:
+
+- две реплики `catalog-service`;
+- один Pod PostgreSQL;
+- один Pod Redis.
+
+Пример:
+
+```text
+NAME                               READY   STATUS
+catalog-service-...                1/1     Running
+catalog-service-...                1/1     Running
+postgres-...                       1/1     Running
+redis-...                          1/1     Running
+```
+
+`kubectl get endpoints catalog-service` должен показать два адреса Pod'ов:
+
+```text
+NAME              ENDPOINTS
+catalog-service   10.244.0.7:8080,10.244.0.9:8080
+```
+
+### Проверка API
+
+Откройте отдельный терминал:
+
+```bash
+kubectl port-forward service/catalog-service 8080:8080
+```
+
+В другом терминале:
+
+```bash
+curl -s "http://localhost:8080/load-movies?from=1&to=3" | python3 -m json.tool
+curl -s "http://localhost:8080/last-movie" | python3 -m json.tool
+curl -s "http://localhost:8080/search?q=Tarkovsky" | python3 -m json.tool
+```
+
+Если `8080` занят, используйте `18080`:
+
+```bash
+kubectl port-forward service/catalog-service 18080:8080
+curl -s "http://localhost:18080/search?q=Tarkovsky" | python3 -m json.tool
+```
+
+### Изменение количества реплик
+
+Увеличить количество реплик:
+
+```bash
+kubectl scale deployment/catalog-service --replicas=3
+kubectl get pods -l app=catalog-service
+kubectl get endpoints catalog-service
+```
+
+Вернуть две реплики:
+
+```bash
+kubectl scale deployment/catalog-service --replicas=2
+kubectl get pods -l app=catalog-service
+```
+
+Количество реплик также задано в `k8s/catalog.yaml`:
+
+```yaml
+spec:
+  replicas: 2
+```
+
+### Что настроено в манифестах
+
+- `k8s/catalog.yaml`:
+  - ConfigMap `catalog-config`;
+  - Secret `catalog-secret`;
+  - Deployment `catalog-service` с `replicas: 2`;
+  - Service `catalog-service`;
+  - init-контейнеры ожидания PostgreSQL и Redis;
+  - startup/readiness/liveness probes на `/openapi.json`;
+  - CPU/memory requests и limits.
+- `k8s/postgres.yaml`:
+  - ConfigMap `postgres-config`;
+  - Deployment и Service `postgres`;
+  - пароль из Secret `catalog-secret`;
+  - `emptyDir` для данных.
+- `k8s/redis.yaml`:
+  - Deployment и Service `redis`;
+  - readiness/liveness probes через `redis-cli ping`;
+  - CPU/memory requests и limits.
+
+### Изменение `MOVIE_BASE_URL` в Kubernetes
+
+Отредактируйте ConfigMap:
+
+```bash
+kubectl edit configmap catalog-config
+```
+
+или примените патч:
+
+```bash
+kubectl patch configmap catalog-config --type merge \
+  -p '{"data":{"MOVIE_BASE_URL":"https://homeworksite.site"}}'
+```
+
+После изменения перезапустите Deployment:
+
+```bash
+kubectl rollout restart deployment/catalog-service
+kubectl rollout status deployment/catalog-service
+```
+
+### Удаление ресурсов
+
+```bash
+kubectl delete -f k8s/
+```
+
+Если кластер больше не нужен:
+
+```bash
+kind delete cluster --name movie
+```
+
+## Скриншоты
+
+### Docker Compose
+
+Состояние контейнеров и публикация HTTP-порта:
+
+![Docker Compose: все сервисы healthy](docs/screenshots/compose/compose-ps.png)
+
+Логи запуска HTTP и gRPC серверов:
+
+![Docker Compose: логи catalog-service](docs/screenshots/compose/logs.png)
+
+`GET /load-movies?from=1&to=3`:
+
+![Docker Compose: load-movies](docs/screenshots/compose/load-movies.png)
+
+`GET /last-movie`:
+
+![Docker Compose: last-movie](docs/screenshots/compose/last-movie.png)
+
+`GET /search?q=Tarkovsky`:
+
+![Docker Compose: поиск по режиссёру](docs/screenshots/compose/search.png)
+
+### Kubernetes в kind
+
+Две реплики `catalog-service` вместе с PostgreSQL и Redis:
+
+![Kubernetes: Pod'ы в kind](docs/screenshots/kubernetes/get-pods.png)
+
+Service видит оба Pod'а приложения:
+
+![Kubernetes: endpoints catalog-service](docs/screenshots/kubernetes/get-endpoints.png)
+
+Запрос к API через `kubectl port-forward`:
+
+![Kubernetes: load-movies](docs/screenshots/kubernetes/load-movies.png)
+
+Поиск по режиссёру в Kubernetes:
+
+![Kubernetes: поиск](docs/screenshots/kubernetes/search.png)
+
+Масштабирование до трёх реплик:
+
+![Kubernetes: scale до 3 реплик](docs/screenshots/kubernetes/scale.png)
+
+Возврат к двум репликам:
+
+![Kubernetes: scale обратно до 2 реплик](docs/screenshots/kubernetes/scale-reverse.png)
 
 ## Обработка ошибок
 
@@ -336,23 +592,6 @@ gRPC:
 | База недоступна | `Unavailable` |
 | Истёк дедлайн | `DeadlineExceeded` |
 
-## Архитектура
-
-```text
-cmd/main.go                       — точка входа, запуск и graceful shutdown
-internal/domain/                  — доменные модели и ошибки
-internal/usecase/                 — синхронизация, поиск, работа с индексом и кэшем
-internal/config/                  — чтение и валидация окружения
-internal/adapter/httpstand/       — клиент внешнего стенда
-internal/adapter/postgres/        — PostgreSQL-репозиторий, миграции, sqlc
-internal/adapter/redis/           — индекс и кэш ответов
-internal/handler/httpserver/      — HTTP API, Swagger и OpenAPI
-internal/handler/grpcserver/      — gRPC API
-migrations/                       — goose-миграции
-proto/                            — protobuf-контракт
-sql/                              — SQL-запросы для sqlc
-```
-
 ## Разработка
 
 Сборка и проверки:
@@ -362,6 +601,12 @@ go build ./...
 go vet ./...
 go test ./...
 sqlc compile
+```
+
+Сборка Docker-образа:
+
+```bash
+docker build -t catalog-service:1.0 .
 ```
 
 Генерация sqlc-кода:
